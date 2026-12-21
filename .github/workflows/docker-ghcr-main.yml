@@ -1,0 +1,215 @@
+name: Release and publish image (GHCR)
+
+# Fork-only workflow. Every push to main that passes the tests and the
+# container smoke test becomes a new GitHub Release (v1.0.0, v1.0.1, ...)
+# and a new multi-arch image on ghcr.io/<owner>/plex-mcp-server with
+# matching tags. Same scheme as the other self-hosted apps: the NAS only
+# pulls the image, it never builds.
+#
+# The release numbers here are this fork's own build numbers, not the
+# upstream version. The upstream version (package.json) is recorded in the
+# release notes, in an image label, and as an `upstream-<version>` tag.
+#
+# Version bump: patch by default. Put [minor] or [major] in the first line of
+# the commit message, or run this workflow manually and choose the bump.
+#
+# Only the built-in GITHUB_TOKEN is used: no Docker Hub credentials or other
+# secrets. Releases created with GITHUB_TOKEN do not start other workflows,
+# and the upstream release/publish workflows are additionally guarded to the
+# upstream repository, so nothing here can publish to npm.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump for the new release
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+concurrency:
+  group: docker-ghcr-main
+  # Never cancel a release in progress (queued runs keep versions in order).
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  container:
+    name: Container smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: plex-mcp-server:test
+          cache-from: type=gha,scope=smoke
+          cache-to: type=gha,scope=smoke,mode=max
+      - name: Boot it and check /health
+        run: |
+          set -euo pipefail
+          docker run -d --name plex-mcp-smoke \
+            -e PLEX_TOKEN=ci-dummy-token \
+            -p 127.0.0.1:3000:3000 plex-mcp-server:test
+          ok=0
+          for _ in $(seq 1 30); do
+            if curl -fsS --max-time 2 http://127.0.0.1:3000/health -o /tmp/health.json; then
+              ok=1; break
+            fi
+            sleep 1
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::Container never served /health"
+            docker logs plex-mcp-smoke || true
+            exit 1
+          fi
+          cat /tmp/health.json
+          grep -q '"status":"ok"' /tmp/health.json
+          # The runtime stage must not run as root.
+          whoami_out=$(docker exec plex-mcp-smoke whoami)
+          echo "container user: $whoami_out"
+          [ "$whoami_out" = "node" ] || { echo "::error::expected non-root 'node', got '$whoami_out'"; exit 1; }
+      - name: Tear down
+        if: always()
+        run: docker rm -f plex-mcp-smoke || true
+
+  image:
+    needs: [test, container]
+    if: github.ref == 'refs/heads/main' && github.repository != 'niavasha/plex-mcp-server'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the tag and release
+      packages: write   # push to ghcr.io
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Image name (must be lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Upstream version from package.json
+        id: upstream
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Work out the version
+        id: ver
+        env:
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          INPUT_BUMP: ${{ inputs.bump }}
+        run: |
+          git fetch --tags --force --quiet origin
+          existing=$(git tag --points-at "$GITHUB_SHA" --list 'v[0-9]*.[0-9]*.[0-9]*' | head -n1)
+          if [ -n "$existing" ]; then
+            v="${existing#v}"   # re-run of a commit that was already released: keep its version
+          else
+            last=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+            title="${COMMIT_MSG%%$'\n'*}"
+            bump=patch
+            case "$title" in *'[major]'*) bump=major;; *'[minor]'*) bump=minor;; esac
+            if [ -n "$INPUT_BUMP" ]; then bump="$INPUT_BUMP"; fi
+            if [ -z "$last" ]; then
+              v=1.0.0
+            else
+              IFS=. read -r ma mi pa <<< "${last#v}"
+              case "$bump" in
+                major) ma=$((ma+1)); mi=0; pa=0;;
+                minor) mi=$((mi+1)); pa=0;;
+                *) pa=$((pa+1));;
+              esac
+              v="$ma.$mi.$pa"
+            fi
+          fi
+          IFS=. read -r ma mi pa <<< "$v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "major=$ma" >> "$GITHUB_OUTPUT"
+          echo "minor=$mi" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$v"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags and labels
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=raw,value=${{ steps.ver.outputs.version }}
+            type=raw,value=${{ steps.ver.outputs.major }}.${{ steps.ver.outputs.minor }}
+            type=raw,value=${{ steps.ver.outputs.major }}
+            type=raw,value=upstream-${{ steps.upstream.outputs.version }}
+            type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=Plex MCP Server
+            org.opencontainers.image.description=MCP server for Plex media library management
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Plain manifests keep NAS container UIs happy (no extra attestation entries).
+          provenance: false
+          sbom: false
+
+      # Only after the image is safely pushed, so a release never points at a missing image.
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          MAJOR: ${{ steps.ver.outputs.major }}
+          MINOR: ${{ steps.ver.outputs.minor }}
+          UPSTREAM: ${{ steps.upstream.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists"
+            exit 0
+          fi
+          {
+            echo '## Docker image'
+            echo
+            echo '```sh'
+            echo "docker pull $IMAGE:$VERSION"
+            echo '```'
+            echo
+            echo "Tags: \`$VERSION\`, \`$MAJOR.$MINOR\`, \`$MAJOR\`, \`latest\`, \`upstream-$UPSTREAM\` (linux/amd64, linux/arm64)."
+            echo
+            echo "Built from upstream niavasha/plex-mcp-server $UPSTREAM. The release number is this fork's own build number."
+            echo
+            echo "The HTTP transport has no authentication: publish the port on loopback or a private network only, never publicly."
+            echo
+          } > release-header.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file release-header.md --generate-notes --latest
