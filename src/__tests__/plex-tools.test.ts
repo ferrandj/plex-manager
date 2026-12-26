@@ -1336,5 +1336,92 @@ describe("PlexTools", () => {
       expect(puts.some((params) => "genre[].tag.tag-" in params)).toBe(false);
       expect(JSON.stringify(response)).toContain("Skipped removing genre tags");
     });
+
+    it("sends a new scalar value with its lock flag when the field is locked", async () => {
+      (client.makeRequest as ReturnType<typeof vi.fn>).mockResolvedValue({});
+
+      const result = parseResponse(
+        await tools.updateMetadata({ ratingKey: "42", title: "New Title", lockFields: ["title"] })
+      );
+
+      expect(client.makeRequest).toHaveBeenCalledTimes(1);
+      expect(client.makeRequest).toHaveBeenCalledWith(
+        "/library/metadata/42",
+        { "title.value": "New Title", "title.locked": 1 },
+        "PUT"
+      );
+      expect(result.lockedFields).toEqual(["title"]);
+    });
+
+    it("locks the current scalar values when no new value is given", async () => {
+      (client.makeRequest as ReturnType<typeof vi.fn>).mockImplementation(async (endpoint: string) => {
+        if (endpoint === "/library/metadata/42") {
+          return {
+            MediaContainer: {
+              Metadata: [{ type: "track", title: "Current Title", originalTitle: "Current Artist" }],
+            },
+          };
+        }
+        return {};
+      });
+
+      const result = parseResponse(
+        await tools.updateMetadata({ ratingKey: "42", lockFields: ["title", "originalTitle"] })
+      );
+
+      expect(client.makeRequest).toHaveBeenCalledTimes(2);
+      expect(client.makeRequest).toHaveBeenLastCalledWith(
+        "/library/metadata/42",
+        {
+          "title.value": "Current Title",
+          "title.locked": 1,
+          "originalTitle.value": "Current Artist",
+          "originalTitle.locked": 1,
+        },
+        "PUT"
+      );
+      expect(result.lockedFields).toEqual(["title", "originalTitle"]);
+    });
+
+    it("accepts title.locked and originalTitle.locked in a JSON payload", async () => {
+      (client.makeRequest as ReturnType<typeof vi.fn>).mockImplementation(async (endpoint: string) => {
+        if (endpoint === "/library/metadata/42") {
+          return {
+            MediaContainer: {
+              Metadata: [{ type: "track", title: "Current Title", originalTitle: "Current Artist" }],
+            },
+          };
+        }
+        return {};
+      });
+
+      const result = parseResponse(
+        await tools.updateMetadataFromJson("42", {
+          "title.locked": true,
+          "originalTitle.locked": true,
+        })
+      );
+
+      expect(result.updated).toBe(true);
+      expect(result.appliedFields.lockFields).toEqual(["title", "originalTitle"]);
+      expect(result.ignoredFields).toEqual([]);
+      expect(client.makeRequest).toHaveBeenLastCalledWith(
+        "/library/metadata/42",
+        {
+          "title.value": "Current Title",
+          "title.locked": 1,
+          "originalTitle.value": "Current Artist",
+          "originalTitle.locked": 1,
+        },
+        "PUT"
+      );
+    });
+
+    it("rejects an unsupported lock field before calling Plex", async () => {
+      await expect(
+        tools.updateMetadata({ ratingKey: "42", lockFields: ["poster"] })
+      ).rejects.toThrow(/Unsupported lockFields: poster/);
+      expect(client.makeRequest).not.toHaveBeenCalled();
+    });
   });
 });

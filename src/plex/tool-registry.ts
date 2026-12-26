@@ -282,6 +282,7 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
       rating: args.rating as number | undefined,
       tagline: args.tagline as string | undefined,
       studio: args.studio as string | undefined,
+      lockFields: args.lockFields as string[] | undefined,
       genres: args.genres as unknown[] | undefined,
       collections: args.collections as unknown[] | undefined,
       roles: args.roles as unknown[] | undefined,

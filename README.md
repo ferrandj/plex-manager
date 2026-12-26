@@ -319,8 +319,8 @@ Set `PLEX_ENABLE_MUTATIVE_OPS=true` to enable these tools. They allow your AI as
 
 | Function | Description |
 |----------|-------------|
-| `update_metadata` | Update metadata fields and editable tags for a media item. A tag field is locked against refreshes while it holds tags; passing an empty list clears it and unlocks it |
-| `update_metadata_from_json` | Apply a metadata JSON payload using best-effort field mapping |
+| `update_metadata` | Update metadata fields and editable tags for a media item. Pass `lockFields` (for example `["title", "originalTitle"]`) to lock scalar fields against future metadata refreshes, using the new value from the same call or the current value when none is given. A tag field is locked against refreshes while it holds tags; passing an empty list clears it and unlocks it |
+| `update_metadata_from_json` | Apply a metadata JSON payload using best-effort field mapping. The payload accepts `lockFields` or `<field>.locked=true` entries (for example `title.locked`) to lock scalar fields against future metadata refreshes |
 | `create_playlist` | Create a new smart or static playlist |
 | `add_to_playlist` | Add a media item to a playlist |
 | `remove_from_playlist` | Remove an item from a playlist |

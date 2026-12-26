@@ -298,7 +298,9 @@ const GET_POPULAR_CONTENT_SCHEMA = {
 /** Core tools shared by both servers (13 tools) */
 const UPDATE_METADATA_SCHEMA = {
   name: "update_metadata",
-  description: "Update metadata fields for a media item (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  description:
+    "Update metadata fields for a media item (requires PLEX_ENABLE_MUTATIVE_OPS=true). " +
+    "Use lockFields to lock scalar fields against future metadata refreshes; a locked field is sent with its new value from this call, or with its current value when no new value is given.",
   inputSchema: {
     type: "object" as const,
     properties: {
@@ -312,6 +314,15 @@ const UPDATE_METADATA_SCHEMA = {
       rating: { type: "number", description: "New user rating (optional)" },
       tagline: { type: "string", description: "New tagline (optional)" },
       studio: { type: "string", description: "New studio (optional)" },
+      lockFields: {
+        type: "array",
+        description:
+          "Scalar fields to lock against future metadata refreshes (optional). Each listed field is sent to Plex as <field>.value plus <field>.locked=1, using the value from this call or the item's current value when none is given.",
+        items: {
+          type: "string",
+          enum: ["title", "sortTitle", "originalTitle", "summary", "year", "contentRating", "tagline", "studio"],
+        },
+      },
       genres: { type: "array", description: "Replace genres with these tags (optional)", items: { type: "string" } },
       collections: {
         type: "array",
@@ -331,7 +342,9 @@ const UPDATE_METADATA_SCHEMA = {
 
 const UPDATE_METADATA_FROM_JSON_SCHEMA = {
   name: "update_metadata_from_json",
-  description: "Update metadata from a JSON payload (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  description:
+    "Update metadata from a JSON payload (requires PLEX_ENABLE_MUTATIVE_OPS=true). " +
+    "The payload may also carry lockFields (an array of scalar field names) or <field>.locked=true entries such as title.locked and originalTitle.locked to lock those fields against future metadata refreshes.",
   inputSchema: {
     type: "object" as const,
     properties: {
