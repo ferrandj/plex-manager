@@ -142,6 +142,39 @@ function historyRowType(mediaType: string): string | undefined {
   return HISTORY_ROW_TYPES[mediaType];
 }
 
+type LockableMetadataField =
+  | "title"
+  | "sortTitle"
+  | "originalTitle"
+  | "summary"
+  | "year"
+  | "contentRating"
+  | "tagline"
+  | "studio";
+
+const LOCKABLE_METADATA_FIELDS: readonly LockableMetadataField[] = [
+  "title",
+  "sortTitle",
+  "originalTitle",
+  "summary",
+  "year",
+  "contentRating",
+  "tagline",
+  "studio",
+];
+
+/** Tool field name -> the parameter / item property name Plex uses for it. */
+const METADATA_FIELD_PLEX_NAMES: Record<LockableMetadataField, string> = {
+  title: "title",
+  sortTitle: "titleSort",
+  originalTitle: "originalTitle",
+  summary: "summary",
+  year: "year",
+  contentRating: "contentRating",
+  tagline: "tagline",
+  studio: "studio",
+};
+
 type MetadataUpdateInput = {
   ratingKey: string;
   title?: string;
@@ -153,6 +186,8 @@ type MetadataUpdateInput = {
   rating?: number;
   tagline?: string;
   studio?: string;
+  /** Scalar fields to lock against future metadata refreshes. */
+  lockFields?: string[];
   genres?: unknown[];
   collections?: unknown[];
   roles?: unknown[];
@@ -771,16 +806,70 @@ export class PlexTools {
     this.requireMutativeOpsEnabled("update_metadata");
     validatePlexId(input.ratingKey, "ratingKey");
 
+    const lockFields = [...new Set(input.lockFields ?? [])] as LockableMetadataField[];
+    const unsupportedLockFields = lockFields.filter(
+      (field) => !LOCKABLE_METADATA_FIELDS.includes(field)
+    );
+    if (unsupportedLockFields.length > 0) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `Unsupported lockFields: ${unsupportedLockFields.join(", ")}. Supported fields: ${LOCKABLE_METADATA_FIELDS.join(", ")}`
+      );
+    }
+    const lockFieldSet = new Set<LockableMetadataField>(lockFields);
+
+    const scalarValues: Partial<Record<LockableMetadataField, string | number>> = {
+      title: input.title,
+      sortTitle: input.sortTitle,
+      originalTitle: input.originalTitle,
+      summary: input.summary,
+      year: input.year,
+      contentRating: input.contentRating,
+      tagline: input.tagline,
+      studio: input.studio,
+    };
+
     const params: Record<string, string | number> = {};
-    if (input.title !== undefined) params.title = input.title;
-    if (input.sortTitle !== undefined) params.titleSort = input.sortTitle;
-    if (input.originalTitle !== undefined) params.originalTitle = input.originalTitle;
-    if (input.summary !== undefined) params.summary = input.summary;
-    if (input.year !== undefined) params.year = input.year;
-    if (input.contentRating !== undefined) params.contentRating = input.contentRating;
+    const lockOnlyFields: LockableMetadataField[] = [];
+    for (const field of LOCKABLE_METADATA_FIELDS) {
+      const value = scalarValues[field];
+      const plexName = METADATA_FIELD_PLEX_NAMES[field];
+      if (lockFieldSet.has(field)) {
+        if (value === undefined) {
+          lockOnlyFields.push(field);
+        } else {
+          // Plex locks a field only when the lock flag accompanies its value.
+          params[`${plexName}.value`] = value;
+          params[`${plexName}.locked`] = 1;
+        }
+      } else if (value !== undefined) {
+        params[plexName] = value;
+      }
+    }
     if (input.rating !== undefined) params.rating = input.rating;
-    if (input.tagline !== undefined) params.tagline = input.tagline;
-    if (input.studio !== undefined) params.studio = input.studio;
+
+    if (lockOnlyFields.length > 0) {
+      // Locking without a new value means locking the value Plex already has,
+      // so read it back and send it with the lock flag.
+      const data = await this.client.makeRequest(`/library/metadata/${input.ratingKey}`);
+      const container = data as { MediaContainer?: { Metadata?: Record<string, unknown>[] } };
+      const item = container.MediaContainer?.Metadata?.[0];
+      if (!item) {
+        throw new McpError(ErrorCode.InvalidRequest, `Media item not found: ${input.ratingKey}`);
+      }
+      for (const field of lockOnlyFields) {
+        const plexName = METADATA_FIELD_PLEX_NAMES[field];
+        const value = item[plexName];
+        if (typeof value !== "string" && typeof value !== "number") {
+          throw new McpError(
+            ErrorCode.InvalidRequest,
+            `Cannot lock ${field}: Plex has no current value for it`
+          );
+        }
+        params[`${plexName}.value`] = value;
+        params[`${plexName}.locked`] = 1;
+      }
+    }
 
     const tagInputs = {
       genres: this.normalizeTagList(input.genres),
@@ -795,7 +884,7 @@ export class PlexTools {
       input.roles !== undefined ||
       input.directors !== undefined;
 
-    if (Object.keys(params).length === 0 && !hasTagUpdates) {
+    if (Object.keys(params).length === 0 && !hasTagUpdates && lockFields.length === 0) {
       throw new McpError(
         ErrorCode.InvalidRequest,
         "At least one metadata field must be provided"
@@ -804,11 +893,13 @@ export class PlexTools {
 
     const warnings: string[] = [];
     let anySuccess = false;
+    let basicSuccess = false;
 
     if (Object.keys(params).length > 0) {
       try {
         await this.client.makeRequest(`/library/metadata/${input.ratingKey}`, params, "PUT");
         anySuccess = true;
+        basicSuccess = true;
       } catch (error) {
         warnings.push(`Basic metadata update failed: ${this.getErrorMessage(error)}`);
       }
@@ -842,6 +933,7 @@ export class PlexTools {
       updated: anySuccess,
       ratingKey: input.ratingKey,
       fields: params,
+      lockedFields: basicSuccess && lockFields.length > 0 ? lockFields : undefined,
       tagResults: tagResults.length > 0 ? tagResults : undefined,
       warnings: warnings.length > 0 ? warnings : undefined,
     });
@@ -878,6 +970,20 @@ export class PlexTools {
     if ("collections" in metadata) mapped.collections = metadata.collections as unknown[];
     if ("roles" in metadata) mapped.roles = metadata.roles as unknown[];
     if ("directors" in metadata) mapped.directors = metadata.directors as unknown[];
+
+    const lockFields = new Set<string>();
+    if (Array.isArray(metadata.lockFields)) {
+      for (const field of metadata.lockFields) {
+        if (typeof field === "string") lockFields.add(field);
+      }
+    }
+    for (const field of LOCKABLE_METADATA_FIELDS) {
+      const lockKeys = field === "sortTitle" ? ["sortTitle.locked", "titleSort.locked"] : [`${field}.locked`];
+      if (lockKeys.some((key) => metadata[key] === true || metadata[key] === 1)) {
+        lockFields.add(field);
+      }
+    }
+    if (lockFields.size > 0) mapped.lockFields = [...lockFields];
 
     const warnings: string[] = [];
     let metadataUpdated = false;
@@ -920,6 +1026,10 @@ export class PlexTools {
       "roles",
       "directors",
       "images",
+      "lockFields",
+      ...LOCKABLE_METADATA_FIELDS.flatMap((field) =>
+        field === "sortTitle" ? ["sortTitle.locked", "titleSort.locked"] : [`${field}.locked`]
+      ),
     ]);
     const ignoredFields = Object.keys(metadata).filter((key) => !supportedKeys.has(key));
 
