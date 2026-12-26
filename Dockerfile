@@ -28,6 +28,13 @@ ENV NODE_ENV=production
 # be given as `--transport http --host <address>`.
 ENV MCP_HOST=0.0.0.0
 
+# Audio tooling for the media volumes mounted into the container at runtime:
+# ffmpeg reads/writes media metadata, and fpcalc (Chromaprint, from
+# libchromaprint-tools) computes audio fingerprints for AcoustID lookups.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg libchromaprint-tools \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
 COPY package.json package-lock.json ./
