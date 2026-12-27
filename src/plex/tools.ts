@@ -227,6 +227,26 @@ export class PlexTools {
     });
   }
 
+  async scanLibrary(libraryKey: string): Promise<MCPResponse> {
+    this.requireMutativeOpsEnabled("scan_library");
+    validatePlexId(libraryKey, "libraryKey");
+
+    const sections = await this.client.makeRequest("/library/sections");
+    const validated = validatePlexMediaContainer(sections);
+    const libraries = (validated.MediaContainer as Record<string, unknown> | undefined)?.Directory as Record<string, unknown>[] || [];
+    const library = libraries.find((lib) => String(lib.key) === libraryKey);
+    if (!library) {
+      throw new McpError(ErrorCode.InvalidRequest, `Library not found: ${libraryKey}`);
+    }
+
+    await this.client.makeRequest(`/library/sections/${libraryKey}/refresh`);
+    return jsonResponse({
+      scanStarted: true,
+      libraryKey,
+      libraryTitle: library.title,
+    });
+  }
+
   async getLibraryItems(
     libraryKey: string,
     type?: string,

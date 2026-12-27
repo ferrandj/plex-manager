@@ -343,6 +343,10 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
     tools.markUnwatched(args.ratingKey as string)
   ));
 
+  registry.register("scan_library", guardMutativeOp((args) =>
+    tools.scanLibrary(args.libraryKey as string)
+  ));
+
   registry.register("rate_media", guardMutativeOp((args) =>
     tools.rateMedia(args.ratingKey as string, args.rating as number)
   ));

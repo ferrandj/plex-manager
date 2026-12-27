@@ -516,6 +516,19 @@ const MARK_UNWATCHED_SCHEMA = {
   },
 };
 
+const SCAN_LIBRARY_SCHEMA = {
+  name: "scan_library",
+  description:
+    "Trigger a scan (refresh) of a Plex library section so Plex picks up new, changed or removed files (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      libraryKey: { type: "string", description: "Library section key — use get_libraries to find it" },
+    },
+    required: ["libraryKey"],
+  },
+};
+
 const RATE_MEDIA_SCHEMA = {
   name: "rate_media",
   description: "Set the user's Plex rating for a media item (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
@@ -591,7 +604,7 @@ const PLEX_EXTENDED_TOOL_SCHEMAS = [
 ];
 
 /** All Plex tool schemas */
-/** Mutative tools (12 tools) — registered only when opt-in is enabled */
+/** Mutative tools (13 tools) — registered only when opt-in is enabled */
 export const PLEX_MUTATIVE_TOOL_SCHEMAS = [
   UPDATE_METADATA_SCHEMA,
   UPDATE_METADATA_FROM_JSON_SCHEMA,
@@ -605,6 +618,7 @@ export const PLEX_MUTATIVE_TOOL_SCHEMAS = [
   RATE_MEDIA_SCHEMA,
   MARK_WATCHED_SCHEMA,
   MARK_UNWATCHED_SCHEMA,
+  SCAN_LIBRARY_SCHEMA,
 ];
 export const PLEX_TOOL_SCHEMAS = [
   ...PLEX_CORE_TOOL_SCHEMAS,
