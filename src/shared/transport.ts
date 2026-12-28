@@ -10,7 +10,7 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -357,6 +357,24 @@ function sendRpcError(res: Pick<ServerResponse, "writeHead" | "end">, status: nu
   sendJson(res, status, { jsonrpc: "2.0", error: { code, message }, id: null });
 }
 
+/**
+ * Optional shared-secret gate for the MCP endpoint (fork addition).
+ * When the MCP_API_KEY environment variable is set and non-empty, every
+ * MCP request must present it as an "Authorization: Bearer <key>" header.
+ * When it is unset, the endpoint stays open (previous behaviour — only
+ * use that on a trusted network). The /health endpoint is always exempt
+ * so container health checks keep working.
+ */
+function mcpApiKeyAccepted(req: IncomingMessage): boolean {
+  const expected = process.env.MCP_API_KEY?.trim();
+  if (!expected) return true;
+  const header = req.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const presented = Buffer.from(header.slice("Bearer ".length));
+  const wanted = Buffer.from(expected);
+  return presented.length === wanted.length && timingSafeEqual(presented, wanted);
+}
+
 /** A rejected SDK send cannot complete its JSON response. Release that POST. */
 function endFailedReply(res: TrackedResponse): void {
   if (!res.destroyed && !res.headersSent && !res.writableEnded) {
@@ -402,6 +420,15 @@ export function createMcpRequestHandler(options: McpHandlerOptions) {
       sendJson(res, 404, {
         error: "Not Found",
         message: `Use POST ${mcpPath} for MCP requests, or GET ${HEALTH_PATH} for health check`,
+      });
+      return;
+    }
+
+    if (!mcpApiKeyAccepted(req)) {
+      res.setHeader("WWW-Authenticate", "Bearer");
+      sendJson(res, 401, {
+        error: "Unauthorized",
+        message: "A valid MCP_API_KEY Bearer token is required",
       });
       return;
     }
