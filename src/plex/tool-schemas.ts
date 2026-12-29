@@ -529,6 +529,19 @@ const SCAN_LIBRARY_SCHEMA = {
   },
 };
 
+const DELETE_MEDIA_SCHEMA = {
+  name: "delete_media",
+  description:
+    "Delete a media item from the Plex library by rating key. Removes the item (for an album or show, all of its children) and, when the Plex server setting 'Allow media deletion' is enabled, deletes its files from disk (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+  inputSchema: {
+    type: "object" as const,
+    properties: {
+      ratingKey: { type: "string", description: "The local Plex rating key of the media item to delete" },
+    },
+    required: ["ratingKey"],
+  },
+};
+
 const RATE_MEDIA_SCHEMA = {
   name: "rate_media",
   description: "Set the user's Plex rating for a media item (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
@@ -604,7 +617,7 @@ const PLEX_EXTENDED_TOOL_SCHEMAS = [
 ];
 
 /** All Plex tool schemas */
-/** Mutative tools (13 tools) — registered only when opt-in is enabled */
+/** Mutative tools (14 tools) — registered only when opt-in is enabled */
 export const PLEX_MUTATIVE_TOOL_SCHEMAS = [
   UPDATE_METADATA_SCHEMA,
   UPDATE_METADATA_FROM_JSON_SCHEMA,
@@ -619,6 +632,7 @@ export const PLEX_MUTATIVE_TOOL_SCHEMAS = [
   MARK_WATCHED_SCHEMA,
   MARK_UNWATCHED_SCHEMA,
   SCAN_LIBRARY_SCHEMA,
+  DELETE_MEDIA_SCHEMA,
 ];
 export const PLEX_TOOL_SCHEMAS = [
   ...PLEX_CORE_TOOL_SCHEMAS,

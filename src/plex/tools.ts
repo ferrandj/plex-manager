@@ -247,6 +247,35 @@ export class PlexTools {
     });
   }
 
+  async deleteMedia(ratingKey: string): Promise<MCPResponse> {
+    this.requireMutativeOpsEnabled("delete_media");
+    validatePlexId(ratingKey, "ratingKey");
+
+    // Read the item first: an unknown rating key fails here, before
+    // anything is deleted, and the response can say exactly what was
+    // removed. Deleting an album or a show removes its children too;
+    // Plex deletes the underlying files when the server setting
+    // "Allow media deletion" is enabled.
+    const details = await this.client.makeRequest(`/library/metadata/${ratingKey}`);
+    const container = validatePlexMediaContainer(details);
+    const metadata = (
+      container.MediaContainer as Record<string, unknown> | undefined
+    )?.Metadata as Record<string, unknown>[] | undefined;
+    const item = metadata?.[0];
+    if (!item) {
+      throw new McpError(ErrorCode.InvalidRequest, `Media item not found: ${ratingKey}`);
+    }
+
+    await this.client.makeRequest(`/library/metadata/${ratingKey}`, {}, "DELETE");
+    return jsonResponse({
+      deleted: true,
+      ratingKey,
+      title: item.title,
+      type: item.type,
+      year: item.year,
+    });
+  }
+
   async getLibraryItems(
     libraryKey: string,
     type?: string,
