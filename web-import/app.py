@@ -27,6 +27,10 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -418,6 +422,13 @@ def accueil():
         <p class="petit">La chanson sera rangée dans le dossier de son album
         (demandé si le tag album manque), avec sa pochette intégrée si elle en a une.</p>
       </div>
+      <div class="carte">
+        <h2>Paroles (LRCLIB)</h2>
+        <p>Les paroles synchronisées s'affichent en karaoké dans Plexamp.
+        Elles sont cherchées automatiquement à chaque import ; tu peux aussi
+        <a href="/paroles">rattraper celles qui manquent</a> sur toute la
+        bibliothèque.</p>
+      </div>
       <p class="petit">Contrôles : vrai format lossless, décodage complet, durées
       (alerte preview 30 s), tags. Destination : {MUSICS_ROOT} — scan Plex : {scan}.</p>
       <script>
@@ -591,7 +602,7 @@ def importer(envoi_id):
         abort(400, "Artiste et album sont indispensables pour ranger l'album.")
     dest = MUSICS_ROOT / dossier_musique(artiste) / dossier_musique(album)
     dest.mkdir(parents=True, exist_ok=True)
-    importes, erreurs = [], []
+    importes, erreurs, paroles_res = [], [], []
     for i, p in enumerate(etat["pistes"]):
         titre = request.form.get(f"titre_{i}", "").strip() or p["titre_tag"]
         numero = request.form.get(f"numero_{i}", "").strip()
@@ -614,6 +625,8 @@ def importer(envoi_id):
             ecrire_tags(cible, champs)
         except Exception as exc:
             erreurs.append(f"{cible.name} : tags non écrits ({exc})")
+        paroles_res.append((cible.name, chercher_paroles(
+            artiste, titre, album, p.get("duree") or 0, cible)))
         importes.append(cible.name)
     if etat["pochette"]:
         pochette_dest = dest / "cover.jpg"
@@ -625,15 +638,182 @@ def importer(envoi_id):
     (WORK_DIR / envoi_id / "source.zip").unlink(missing_ok=True)
     liste = "".join(f"<li>{n}</li>" for n in importes) or "<li>(aucun)</li>"
     err = "".join(f"<li class='alerte'>{e}</li>" for e in erreurs)
+    ico_par = {"synchro": "🎤 paroles synchronisées",
+               "texte": "📄 paroles (texte seul)",
+               "absent": "pas de paroles trouvées",
+               "deja": "🎤 paroles déjà présentes",
+               "erreur": "⚠️ LRCLIB injoignable"}
+    par = "".join(f"<li>{n} : {ico_par.get(s, s)}</li>" for n, s in paroles_res)
     return page("Import terminé", f"""
       <h1>Import terminé</h1>
       <div class="carte">
         <p><b>{artiste} — {album}</b> rangé dans <code>{dest}</code></p>
         <ul>{liste}</ul>
         {'<ul>' + err + '</ul>' if err else ''}
+        {'<h2>Paroles</h2><ul>' + par + '</ul>' if par else ''}
         <p>Scan Plex : <b>{'✅ ' if scan_ok else ''}{scan_msg}</b></p>
         <p><a class="bouton" href="/">Importer un autre album ou une chanson</a></p>
       </div>""")
+
+
+# ---------------------------------------------------------------- paroles
+# Paroles via LRCLIB (base libre, sans clé) : fichier compagnon à côté de
+# la piste — .lrc si synchronisées (karaoké Plexamp), .txt si texte seul.
+# Plex lit les deux nativement lors du scan de la bibliothèque.
+
+LRCLIB_BASE = "https://lrclib.net/api"
+LRCLIB_UA = "plex-import (casaloca, usage personnel)"
+PAROLES_STATE = WORK_DIR / "paroles_state.json"
+
+
+def _lrclib(url):
+    req = urllib.request.Request(url, headers={"User-Agent": LRCLIB_UA})
+    with urllib.request.urlopen(req, timeout=15) as rep:
+        return json.loads(rep.read().decode("utf-8"))
+
+
+def chercher_paroles(artiste, titre, album, duree, cible):
+    """Écrit les paroles LRCLIB à côté de `cible` et retourne un statut :
+    synchro / texte / absent / deja / erreur. N'écrase jamais un fichier
+    paroles existant. Pas de devinette : le repli par recherche exige un
+    titre identique et une durée à ±2 s de la piste."""
+    if cible.with_suffix(".lrc").exists() or cible.with_suffix(".txt").exists():
+        return "deja"
+    params = {"artist_name": artiste, "track_name": titre}
+    if album:
+        params["album_name"] = album
+    if duree:
+        params["duration"] = int(round(duree))
+    res = None
+    try:
+        res = _lrclib(LRCLIB_BASE + "/get?" + urllib.parse.urlencode(params))
+    except urllib.error.HTTPError as exc:
+        if exc.code != 404:
+            return "erreur"
+    except Exception:
+        return "erreur"
+    if not res:
+        try:
+            candidats = _lrclib(LRCLIB_BASE + "/search?" + urllib.parse.urlencode(
+                {"artist_name": artiste, "track_name": titre}))
+        except Exception:
+            return "erreur"
+        for cand in candidats or []:
+            if (cand.get("trackName", "").strip().lower() == titre.strip().lower()
+                    and duree and cand.get("duration")
+                    and abs(float(cand["duration"]) - float(duree)) <= 2):
+                res = cand
+                break
+    if not res or res.get("instrumental"):
+        return "absent"
+    if res.get("syncedLyrics"):
+        cible.with_suffix(".lrc").write_text(res["syncedLyrics"], encoding="utf-8")
+        return "synchro"
+    if res.get("plainLyrics"):
+        cible.with_suffix(".txt").write_text(res["plainLyrics"], encoding="utf-8")
+        return "texte"
+    return "absent"
+
+
+def _lire_etat_paroles():
+    try:
+        return json.loads(PAROLES_STATE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"etat": "inactif"}
+
+
+def _maj_etat_paroles(**kw):
+    etat = _lire_etat_paroles()
+    etat.update(kw)
+    PAROLES_STATE.write_text(json.dumps(etat, ensure_ascii=False),
+                             encoding="utf-8")
+
+
+def _fichiers_audio():
+    return [f for f in sorted(MUSICS_ROOT.rglob("*"))
+            if f.is_file() and f.suffix.lower() in AUDIO_EXT]
+
+
+def compter_paroles():
+    fichiers = _fichiers_audio()
+    avec = sum(1 for f in fichiers
+               if f.with_suffix(".lrc").exists() or f.with_suffix(".txt").exists())
+    return len(fichiers), avec
+
+
+def _passe_paroles():
+    """Rattrapage sur toute la bibliothèque (thread d'arrière-plan)."""
+    _maj_etat_paroles(etat="en_cours", fait=0, total=0, synchro=0, texte=0,
+                      absent=0, erreur=0, courant="", scan="")
+    compteurs = {"synchro": 0, "texte": 0, "absent": 0, "erreur": 0}
+    fichiers = [f for f in _fichiers_audio()
+                if not f.with_suffix(".lrc").exists()
+                and not f.with_suffix(".txt").exists()]
+    _maj_etat_paroles(total=len(fichiers))
+    for i, f in enumerate(fichiers, 1):
+        tags = lire_tags(f)
+        artiste = tag(tags, "artist", "tpe1")
+        titre = tag(tags, "title", "tit2")
+        album = tag(tags, "album", "talb")
+        statut = "absent"
+        if artiste and titre:
+            duree = 0
+            try:
+                audio = MutagenFile(f)
+                if audio is not None and audio.info is not None:
+                    duree = float(audio.info.length)
+            except Exception:
+                pass
+            statut = chercher_paroles(artiste, titre, album, duree, f)
+        if statut in compteurs:
+            compteurs[statut] += 1
+        _maj_etat_paroles(fait=i, courant=f.name, **compteurs)
+        time.sleep(0.15)
+    scan_ok, _msg = lancer_scan_plex()
+    _maj_etat_paroles(etat="termine", courant="",
+                      scan="ok" if scan_ok else "non lancé")
+
+
+@app.route("/paroles")
+def paroles():
+    st = _lire_etat_paroles()
+    total, avec = compter_paroles()
+    en_cours = st.get("etat") == "en_cours"
+    if en_cours:
+        avancement = (f"<p>Recherche en cours : {st.get('fait', 0)} / "
+                      f"{st.get('total', 0)} — {st.get('courant', '')}</p>"
+                      "<script>setTimeout(() => location.reload(), 5000)</script>")
+        bouton = "<p><i>Une passe est déjà en cours…</i></p>"
+    elif st.get("etat") == "termine":
+        avancement = (f"<p>Dernière passe : 🎤 {st.get('synchro', 0)} synchronisées, "
+                      f"📄 {st.get('texte', 0)} en texte seul, "
+                      f"{st.get('absent', 0)} introuvables, "
+                      f"{st.get('erreur', 0)} erreurs — scan Plex : {st.get('scan', '?')}.</p>")
+        bouton = ""
+    else:
+        avancement, bouton = "", ""
+    if not en_cours:
+        bouton = """<form method="post" action="/paroles/chercher">
+          <button type="submit">Chercher les paroles manquantes</button></form>"""
+    return page("Paroles — Import Plex", f"""
+      <h1>🎤 Paroles (LRCLIB)</h1>
+      <div class="carte">
+        <p>Bibliothèque : <b>{total}</b> pistes, <b>{avec}</b> avec paroles,
+        <b>{total - avec}</b> sans.</p>
+        {avancement}
+        {bouton}
+        <p class="petit">Fichiers .lrc (synchronisées) ou .txt (texte seul)
+        écrits à côté des pistes, sans jamais écraser l'existant. Plex les
+        affiche dans Plexamp après le scan. Source : lrclib.net, base libre.</p>
+        <p><a class="bouton" href="/">Retour à l'import</a></p>
+      </div>""")
+
+
+@app.route("/paroles/chercher", methods=["POST"])
+def paroles_chercher():
+    if _lire_etat_paroles().get("etat") != "en_cours":
+        threading.Thread(target=_passe_paroles, daemon=True).start()
+    return redirect(url_for("paroles"))
 
 
 if __name__ == "__main__":

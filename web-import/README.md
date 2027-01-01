@@ -12,7 +12,15 @@ sur le NAS et utilisée depuis un navigateur (PC ou téléphone) :
 3. copie rangée `Artiste/Album/Titre - Artiste.flac` (+ `cover.jpg` :
    celui du zip, ou la pochette intégrée aux tags de la chanson),
    tags complétés écrits dans les fichiers ;
-4. scan de la bibliothèque Musique via le serveur MCP Plex.
+4. paroles cherchées sur LRCLIB (base libre, sans clé) et écrites à
+   côté de chaque piste : `.lrc` si synchronisées (karaoké dans
+   Plexamp), `.txt` si texte seul — jamais d'écrasement de l'existant,
+   et aucun rapprochement approximatif (titre + durée vérifiés) ;
+5. scan de la bibliothèque Musique via le serveur MCP Plex.
+
+La page `/paroles` montre combien de pistes de la bibliothèque ont
+leurs paroles et permet de lancer un rattrapage complet (les imports,
+eux, les cherchent automatiquement au fil de l'eau).
 
 ## Déploiement (exemple Docker Compose)
 
