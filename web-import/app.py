@@ -677,9 +677,21 @@ PAROLES_STATE = WORK_DIR / "paroles_state.json"
 
 
 def _lrclib(url):
+    """Requête LRCLIB avec date limite dure (20 s au total) : quand le
+    service bride une adresse IP, il répond au compte-gouttes et un
+    simple timeout par lecture ne suffit pas — une passe est restée
+    bloquée ~10 min sur une piste le 2027-01-01."""
     req = urllib.request.Request(url, headers={"User-Agent": LRCLIB_UA})
-    with urllib.request.urlopen(req, timeout=15) as rep:
-        return json.loads(rep.read().decode("utf-8"))
+    with urllib.request.urlopen(req, timeout=10) as rep:
+        morceaux, limite = [], time.time() + 20
+        while True:
+            bloc = rep.read(65536)
+            if not bloc:
+                break
+            morceaux.append(bloc)
+            if time.time() > limite:
+                raise TimeoutError("LRCLIB trop lent (bridage ?)")
+    return json.loads(b"".join(morceaux).decode("utf-8"))
 
 
 def _norm_texte(s):
@@ -753,6 +765,7 @@ def _lire_etat_paroles():
 def _maj_etat_paroles(**kw):
     etat = _lire_etat_paroles()
     etat.update(kw)
+    etat["maj"] = int(time.time())  # battement de cœur de la passe
     PAROLES_STATE.write_text(json.dumps(etat, ensure_ascii=False),
                              encoding="utf-8")
 
@@ -839,7 +852,11 @@ def paroles():
 
 @app.route("/paroles/chercher", methods=["POST"])
 def paroles_chercher():
-    if _lire_etat_paroles().get("etat") != "en_cours":
+    st = _lire_etat_paroles()
+    # Une passe dont le battement de cœur a plus de 90 s est considérée
+    # morte (thread bloqué, conteneur redémarré…) : on peut relancer.
+    morte = time.time() - st.get("maj", 0) > 90
+    if st.get("etat") != "en_cours" or morte:
         threading.Thread(target=_passe_paroles, daemon=True).start()
     return redirect(url_for("paroles"))
 
