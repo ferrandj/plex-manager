@@ -519,11 +519,12 @@ const MARK_UNWATCHED_SCHEMA = {
 const SCAN_LIBRARY_SCHEMA = {
   name: "scan_library",
   description:
-    "Trigger a scan (refresh) of a Plex library section so Plex picks up new, changed or removed files (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
+    "Trigger a scan (refresh) of a Plex library section so Plex picks up new, changed or removed files. With force=true, Plex also refreshes the metadata of every existing item — required to pick up sidecar files (e.g. .lrc lyrics) added next to unchanged media files (requires PLEX_ENABLE_MUTATIVE_OPS=true)",
   inputSchema: {
     type: "object" as const,
     properties: {
       libraryKey: { type: "string", description: "Library section key — use get_libraries to find it" },
+      force: { type: "boolean", description: "Also refresh metadata for all existing items (slower). Optional, default false" },
     },
     required: ["libraryKey"],
   },

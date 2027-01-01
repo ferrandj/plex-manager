@@ -344,7 +344,7 @@ export function createPlexToolRegistry(tools: PlexTools, options: ToolRegistryOp
   ));
 
   registry.register("scan_library", guardMutativeOp((args) =>
-    tools.scanLibrary(args.libraryKey as string)
+    tools.scanLibrary(args.libraryKey as string, args.force as boolean | undefined)
   ));
 
   registry.register("delete_media", guardMutativeOp((args) =>

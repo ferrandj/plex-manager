@@ -227,7 +227,7 @@ export class PlexTools {
     });
   }
 
-  async scanLibrary(libraryKey: string): Promise<MCPResponse> {
+  async scanLibrary(libraryKey: string, force?: boolean): Promise<MCPResponse> {
     this.requireMutativeOpsEnabled("scan_library");
     validatePlexId(libraryKey, "libraryKey");
 
@@ -239,9 +239,14 @@ export class PlexTools {
       throw new McpError(ErrorCode.InvalidRequest, `Library not found: ${libraryKey}`);
     }
 
-    await this.client.makeRequest(`/library/sections/${libraryKey}/refresh`);
+    // force=1 makes Plex refresh the metadata of EVERY item in the
+    // section, not just new/changed files — needed to pick up sidecar
+    // files (e.g. .lrc lyrics) added next to unchanged media files.
+    const suffix = force ? "?force=1" : "";
+    await this.client.makeRequest(`/library/sections/${libraryKey}/refresh${suffix}`);
     return jsonResponse({
       scanStarted: true,
+      force: !!force,
       libraryKey,
       libraryTitle: library.title,
     });
