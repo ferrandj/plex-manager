@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -92,6 +93,15 @@ def tag(tags, *cles):
         if tags.get(cle):
             return tags[cle].strip()
     return ""
+
+
+# Clés de tags selon le format : Vorbis (FLAC/Opus), ID3 (MP3) et atomes
+# MP4 (M4A/ALAC, clés ©xxx lues par mutagen). Sans les ©xxx, les fichiers
+# .m4a passaient pour dépourvus de tags (vécu sur l'album Berserker).
+CLES_TITRE = ("title", "tit2", "\xa9nam")
+CLES_ARTISTE = ("artist", "tpe1", "\xa9art", "aart")
+CLES_ALBUM = ("album", "talb", "\xa9alb")
+CLES_DATE = ("date", "tdrc", "\xa9day")
 
 
 def extraire_pochette_integree(chemin, dest):
@@ -213,12 +223,12 @@ def analyser_envoi(envoi_id, mode="album"):
     for chemin in fichiers:
         info = analyser_fichier(chemin)
         tags = lire_tags(chemin)
-        info["titre_tag"] = tag(tags, "title")
+        info["titre_tag"] = tag(tags, *CLES_TITRE)
         numero = tag(tags, "tracknumber").split("/")[0]
         info["numero_tag"] = int(numero) if numero.isdigit() else None
-        info["album_tag"] = tag(tags, "album")
-        info["artiste_tag"] = tag(tags, "artist", "albumartist")
-        info["annee_tag"] = tag(tags, "date")[:4]
+        info["album_tag"] = tag(tags, *CLES_ALBUM)
+        info["artiste_tag"] = tag(tags, *CLES_ARTISTE) or tag(tags, "albumartist")
+        info["annee_tag"] = tag(tags, *CLES_DATE)[:4]
         pistes.append(info)
         album_vu = album_vu or info["album_tag"]
         artiste_vu = artiste_vu or info["artiste_tag"]
@@ -672,6 +682,23 @@ def _lrclib(url):
         return json.loads(rep.read().decode("utf-8"))
 
 
+def _norm_texte(s):
+    """Minuscules, accents repliés, suffixes (…) / […] ignorés."""
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    s = re.sub(r"\s*[\(\[].*?[\)\]]\s*$", "", s)
+    return " ".join(s.lower().split())
+
+
+def _meme_titre(a, b):
+    return _norm_texte(a) == _norm_texte(b)
+
+
+def _meme_artiste(a, b):
+    na, nb = _norm_texte(a), _norm_texte(b)
+    return bool(na and nb) and (na == nb or na in nb or nb in na)
+
+
 def chercher_paroles(artiste, titre, album, duree, cible):
     """Écrit les paroles LRCLIB à côté de `cible` et retourne un statut :
     synchro / texte / absent / deja / erreur. N'écrase jamais un fichier
@@ -699,9 +726,10 @@ def chercher_paroles(artiste, titre, album, duree, cible):
         except Exception:
             return "erreur"
         for cand in candidats or []:
-            if (cand.get("trackName", "").strip().lower() == titre.strip().lower()
+            if (_meme_titre(cand.get("trackName", ""), titre)
+                    and _meme_artiste(cand.get("artistName", ""), artiste)
                     and duree and cand.get("duration")
-                    and abs(float(cand["duration"]) - float(duree)) <= 2):
+                    and abs(float(cand["duration"]) - float(duree)) <= 5):
                 res = cand
                 break
     if not res or res.get("instrumental"):
@@ -752,9 +780,9 @@ def _passe_paroles():
     _maj_etat_paroles(total=len(fichiers))
     for i, f in enumerate(fichiers, 1):
         tags = lire_tags(f)
-        artiste = tag(tags, "artist", "tpe1")
-        titre = tag(tags, "title", "tit2")
-        album = tag(tags, "album", "talb")
+        artiste = tag(tags, *CLES_ARTISTE)
+        titre = tag(tags, *CLES_TITRE)
+        album = tag(tags, *CLES_ALBUM)
         statut = "absent"
         if artiste and titre:
             duree = 0
@@ -813,6 +841,30 @@ def paroles():
 def paroles_chercher():
     if _lire_etat_paroles().get("etat") != "en_cours":
         threading.Thread(target=_passe_paroles, daemon=True).start()
+    return redirect(url_for("paroles"))
+
+
+@app.route("/paroles/deposer", methods=["POST"])
+def paroles_deposer():
+    """Dépôt manuel de paroles pour UNE piste existante de la
+    bibliothèque (cas limites que la recherche automatique écarte :
+    titre « Reignited », version dont la durée diffère…). Écrit le
+    fichier compagnon .lrc ou .txt à côté de la piste, sans jamais
+    écraser un fichier paroles existant."""
+    rel = request.form.get("chemin", "").strip()
+    contenu = request.form.get("contenu", "")
+    fmt = request.form.get("format", "txt")
+    if fmt not in ("lrc", "txt") or not contenu.strip() or len(contenu) > 200_000:
+        abort(400, "Format ou contenu invalide.")
+    cible = (MUSICS_ROOT / rel).resolve()
+    if (not str(cible).startswith(str(MUSICS_ROOT.resolve()))
+            or not cible.is_file() or cible.suffix.lower() not in AUDIO_EXT):
+        abort(400, "Piste introuvable dans la bibliothèque.")
+    compagnon = cible.with_suffix("." + fmt)
+    if compagnon.exists():
+        abort(409, "Des paroles existent déjà pour cette piste.")
+    compagnon.write_text(contenu, encoding="utf-8")
+    lancer_scan_plex()
     return redirect(url_for("paroles"))
 
 
