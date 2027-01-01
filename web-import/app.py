@@ -378,10 +378,20 @@ STYLE = """
 """
 
 
+# Favicon de la page (onglet du navigateur) : un vinyle sur fond orange
+# Plex, en SVG intégré — aucune ressource externe à charger.
+FAVICON = ("<link rel='icon' type='image/svg+xml' href='data:image/svg+xml,"
+           "%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22%3E"
+           "%3Crect width=%2264%22 height=%2264%22 rx=%2214%22 fill=%22%23e5a00d%22/%3E"
+           "%3Ccircle cx=%2232%22 cy=%2232%22 r=%2216%22 fill=%22%23191919%22/%3E"
+           "%3Ccircle cx=%2232%22 cy=%2232%22 r=%225%22 fill=%22%23e5a00d%22/%3E"
+           "%3C/svg%3E'>")
+
+
 def page(titre, corps):
     return (f"<!doctype html><html lang='fr'><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width, initial-scale=1'>"
-            f"<title>{titre}</title>{STYLE}</head><body>{corps}</body></html>")
+            f"<title>{titre}</title>{FAVICON}{STYLE}</head><body>{corps}</body></html>")
 
 
 @app.route("/")
