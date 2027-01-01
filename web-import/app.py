@@ -5,7 +5,8 @@ Import d'album vers Plex — version WEB (à héberger sur le NAS, à côté du
 serveur MCP Plex / plex-manager).
 
 Même travail que l'outil Windows (dossier tools/album-import), mais dans
-le navigateur : on dépose un .zip d'album, l'appli vérifie chaque fichier
+le navigateur : on dépose un .zip d'album OU un fichier audio seul (une
+chanson), l'appli vérifie chaque fichier
 (vrai format lossless, décodage complet, durée — alerte si une piste fait
 moins de 60 s, probable preview), lit les tags, demande les métadonnées
 manquantes, copie le tout rangé dans la bibliothèque musicale, écrit les
@@ -89,6 +90,30 @@ def tag(tags, *cles):
     return ""
 
 
+def extraire_pochette_integree(chemin, dest):
+    """Extrait la pochette intégrée aux tags (FLAC/MP3/M4A) vers dest.
+    Retourne True si une image a été écrite."""
+    try:
+        audio = MutagenFile(chemin)
+        if audio is None:
+            return False
+        donnees = None
+        if getattr(audio, "pictures", None):
+            donnees = audio.pictures[0].data
+        elif audio.tags is not None and hasattr(audio.tags, "getall"):
+            apic = audio.tags.getall("APIC")
+            if apic:
+                donnees = apic[0].data
+        elif audio.tags is not None and "covr" in audio.tags:
+            donnees = bytes(audio.tags["covr"][0])
+        if not donnees:
+            return False
+        dest.write_bytes(donnees)
+        return True
+    except Exception:
+        return False
+
+
 def ecrire_tags(chemin, champs):
     """Écrit les tags fournis (FLAC/Vorbis et ID3 selon le format)."""
     audio = MutagenFile(chemin)
@@ -161,7 +186,7 @@ def extraire_zip(zip_path, dest):
                 shutil.copyfileobj(src, out)
 
 
-def analyser_envoi(envoi_id):
+def analyser_envoi(envoi_id, mode="album"):
     """Analyse complète d'un envoi déjà extrait ; met à jour son état."""
     base = WORK_DIR / envoi_id
     extract = base / "extract"
@@ -171,6 +196,14 @@ def analyser_envoi(envoi_id):
         key=lambda p: p.name)
     pochettes = [p for p in extract.rglob("*")
                  if p.is_file() and p.name.lower() == "cover.jpg"]
+    if not pochettes and fichiers:
+        # Pas de cover.jpg fourni : repli sur la pochette intégrée aux tags
+        # du premier fichier qui en a une (cas typique d'une chanson seule).
+        cible = extract / "cover.jpg"
+        for chemin in fichiers:
+            if extraire_pochette_integree(chemin, cible):
+                pochettes = [cible]
+                break
     pistes = []
     album_vu, artiste_vu, annee_vue = "", "", ""
     for chemin in fichiers:
@@ -190,6 +223,7 @@ def analyser_envoi(envoi_id):
                                p["numero_tag"] or 0, p["fichier"]))
     etat = {
         "id": envoi_id,
+        "mode": mode,
         "pistes": pistes,
         "pochette": str(pochettes[0]) if pochettes else "",
         "album_tag": album_vu,
@@ -228,8 +262,9 @@ def champs_manquants(etat):
 
 
 def generer_phrase(etat):
+    quoi = "une chanson" if etat.get("mode") == "chanson" else "un album"
     lignes = ["Assistant IA, il me manque des métadonnées pour importer "
-              "un album dans Plex. Voici ce que l'outil a trouvé :"]
+              f"{quoi} dans Plex. Voici ce que l'outil a trouvé :"]
     for i, p in enumerate(etat["pistes"], 1):
         lignes.append(
             f"- Piste {i} : fichier « {p['fichier']} », "
@@ -335,7 +370,7 @@ STYLE = """
   label { display: block; margin: .6rem 0 .2rem; font-weight: 600; }
   button, .bouton { background: #2f81f7; color: white; border: 0; border-radius: 6px;
     padding: .55rem 1.1rem; font-size: 1rem; cursor: pointer; text-decoration: none; }
-  #depot { border: 2px dashed #2f81f7; border-radius: 10px; padding: 2.2rem;
+  #depot, #depot2 { border: 2px dashed #2f81f7; border-radius: 10px; padding: 2.2rem;
            text-align: center; cursor: pointer; }
   .petit { color: #9aa7b4; font-size: .9rem; }
   pre { white-space: pre-wrap; background: #0d1117; padding: .8rem; border-radius: 6px; }
@@ -352,24 +387,40 @@ def page(titre, corps):
 @app.route("/")
 def accueil():
     scan = "configuré" if MCP_API_KEY else "non configuré (clé absente)"
+    accept_audio = ",".join(sorted(AUDIO_EXT))
     return page("Import Plex", f"""
-      <h1>🎵 Import d'album vers Plex</h1>
+      <h1>🎵 Import vers Plex</h1>
       <div class="carte">
+        <h2>Un album (fichier .zip)</h2>
         <div id="depot">Glisse un fichier <b>.zip</b> d'album ici,<br>ou clique pour le choisir
           <form id="f" method="post" action="/upload" enctype="multipart/form-data">
             <input type="file" name="zip" accept=".zip" style="display:none" id="choix">
           </form>
         </div>
-        <p class="petit">Contrôles : vrai format lossless, décodage complet, durées
-        (alerte preview 30 s), tags. Destination : {MUSICS_ROOT} — scan Plex : {scan}.</p>
       </div>
+      <div class="carte">
+        <h2>Une chanson seule (fichier audio)</h2>
+        <div id="depot2">Glisse un fichier <b>audio</b> ici (FLAC, MP3, M4A, Opus…),<br>ou clique pour le choisir
+          <form id="f2" method="post" action="/upload-chanson" enctype="multipart/form-data">
+            <input type="file" name="chanson" accept="{accept_audio}" style="display:none" id="choix2">
+          </form>
+        </div>
+        <p class="petit">La chanson sera rangée dans le dossier de son album
+        (demandé si le tag album manque), avec sa pochette intégrée si elle en a une.</p>
+      </div>
+      <p class="petit">Contrôles : vrai format lossless, décodage complet, durées
+      (alerte preview 30 s), tags. Destination : {MUSICS_ROOT} — scan Plex : {scan}.</p>
       <script>
-        const d = document.getElementById('depot'), c = document.getElementById('choix');
-        d.addEventListener('click', () => c.click());
-        c.addEventListener('change', () => document.getElementById('f').submit());
-        d.addEventListener('dragover', e => {{ e.preventDefault(); }});
-        d.addEventListener('drop', e => {{ e.preventDefault();
-          c.files = e.dataTransfer.files; document.getElementById('f').submit(); }});
+        function zone(depot, choix, form) {{
+          const d = document.getElementById(depot), c = document.getElementById(choix);
+          d.addEventListener('click', () => c.click());
+          c.addEventListener('change', () => document.getElementById(form).submit());
+          d.addEventListener('dragover', e => {{ e.preventDefault(); }});
+          d.addEventListener('drop', e => {{ e.preventDefault();
+            c.files = e.dataTransfer.files; document.getElementById(form).submit(); }});
+        }}
+        zone('depot', 'choix', 'f');
+        zone('depot2', 'choix2', 'f2');
       </script>""")
 
 
@@ -393,7 +444,24 @@ def upload():
     except ValueError as exc:
         shutil.rmtree(base, ignore_errors=True)
         abort(400, str(exc))
-    analyser_envoi(envoi_id)
+    analyser_envoi(envoi_id, mode="album")
+    return redirect(url_for("analyse", envoi_id=envoi_id))
+
+
+@app.route("/upload-chanson", methods=["POST"])
+def upload_chanson():
+    fichier = request.files.get("chanson")
+    if fichier is None or not fichier.filename:
+        abort(400, "Un fichier audio est attendu.")
+    nom = Path(fichier.filename).name
+    if Path(nom).suffix.lower() not in AUDIO_EXT:
+        abort(400, "Format non pris en charge : fichier audio attendu "
+                   "(FLAC, MP3, M4A, Opus, WAV…).")
+    envoi_id = secrets.token_hex(6)
+    base = WORK_DIR / envoi_id
+    (base / "extract").mkdir(parents=True, exist_ok=True)
+    fichier.save(base / "extract" / nom)
+    analyser_envoi(envoi_id, mode="chanson")
     return redirect(url_for("analyse", envoi_id=envoi_id))
 
 
@@ -413,8 +481,10 @@ def analyse(envoi_id):
             f"<tr><td>{p['numero_tag'] or i + 1}</td><td>{p['titre_tag'] or p['fichier']}</td>"
             f"<td>{p['codec']} {p['frequence']} Hz / {p['bits']} bits</td>"
             f"<td>{formater_duree(p['duree'])}</td><td>{statut}</td></tr>")
+    titre_analyse = ("Analyse de la chanson" if etat.get("mode") == "chanson"
+                      else "Analyse de l'album")
     corps = f"""
-      <h1>Analyse de l'album</h1>
+      <h1>{titre_analyse}</h1>
       <div class="carte"><table>
         <tr><th>N°</th><th>Titre</th><th>Format</th><th>Durée</th><th>État</th></tr>
         {''.join(lignes)}
@@ -552,7 +622,7 @@ def importer(envoi_id):
         <ul>{liste}</ul>
         {'<ul>' + err + '</ul>' if err else ''}
         <p>Scan Plex : <b>{'✅ ' if scan_ok else ''}{scan_msg}</b></p>
-        <p><a class="bouton" href="/">Importer un autre album</a></p>
+        <p><a class="bouton" href="/">Importer un autre album ou une chanson</a></p>
       </div>""")
 
 
